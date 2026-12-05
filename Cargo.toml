@@ -1,0 +1,12 @@
+[package]
+name = "wasm2flash"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+wasmparser = { version = "0.259", default-features = false, features = ["std", "features"] }
+flate2 = "1"
+
+[profile.release]
+opt-level = 3
+debug = false

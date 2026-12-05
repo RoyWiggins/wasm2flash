@@ -1,0 +1,110 @@
+# wasm2flash
+
+A compiler from WebAssembly to Flash: it turns a wasm module into a SWF whose
+code is AVM2 bytecode, so it runs in [Ruffle](https://ruffle.rs) (or an
+old Flash Player).
+
+It has been used to run two large Rust/C programs in Ruffle:
+
+- [tinybrowser-as3](https://github.com/RoyWiggins/tinybrowser-as3): a web
+  engine (html5ever, Stylo, Taffy, tiny-skia).
+- [funkernel](https://github.com/RoyWiggins/funkernel): a Linux kernel
+  ([unkernel](https://github.com/pithings/unkernel)) booting to a busybox
+  shell.
+
+## Pipeline
+
+```
+module.wasm ──tools/lower.sh (Binaryen)──▶ i32-only wasm ──wasm2flash──▶ module.swf
+```
+
+AVM2 has no 64-bit integers, so `tools/lower.sh` first runs Binaryen's
+wasm2js passes. These lower every i64 operation to i32 ones and legalize the
+import/export boundary: an i64 parameter becomes a (lo, hi) pair, and an i64
+result returns lo, with hi read through `getTempRet0`. The glue provides those
+helpers.
+
+```
+npm install binaryen            # wasm-opt
+WASM_OPT=node_modules/.bin/wasm-opt tools/lower.sh in.wasm in32.wasm
+cargo run --release -- in32.wasm out.swf
+```
+
+### Example
+
+```
+cd examples/hello
+cargo build --release --target wasm32-wasip1
+../../tools/lower.sh target/wasm32-wasip1/release/hello.wasm /tmp/hello32.wasm
+cargo run --release --manifest-path ../../Cargo.toml -- /tmp/hello32.wasm hello.swf
+ruffle hello.swf      # stdout shows up as trace() output
+```
+
+## How it compiles
+
+- The wasm operand stack maps straight onto the AVM2 operand stack. Locals
+  map to registers, which are zeroed on entry.
+- Each wasm function becomes a method `f<index>` on one singleton object.
+  Calls spill their arguments to scratch registers, so the receiver can go
+  underneath them.
+- Globals are instance slots.
+- Linear memory is a little-endian `ByteArray` installed as
+  `ApplicationDomain.domainMemory`, read and written with the Alchemy opcodes
+  (`li8`…`lf64`, `si8`…`sf64`, `sxi8`/`sxi16`).
+- `block`/`loop`/`if` become labels and jumps. `br_table` becomes
+  `lookupswitch`. A compare followed by `br_if`/`if` fuses into a single
+  `iflt`/`ifnge`/... branch.
+- `call_indirect` goes through an Array of method closures (the table),
+  filled from the element segments at boot.
+- Data segments ship in a `DefineBinaryData` tag and are copied into memory
+  at boot.
+- i32 math uses the int ops (`add_i`, `multiply_i`: Ruffle wraps them like
+  wasm). Unsigned ops go through `convert_u`. f32 rounds through memory
+  unless you pass `--loose-f32`.
+- `rotl`, `clz`, `ctz`, `popcnt`, `memory.copy`, `memory.fill`, saturating
+  truncation and similar are small helper methods.
+
+Ruffle-specific details the compiler handles:
+
+- `lookupswitch` needs a statically-typed int index, so a `convert_i` goes
+  before it.
+- Explicit slot ids on class (static) traits are rejected, so all state lives
+  on an instance.
+- Each class needs its own `cinit` method.
+
+## Host modes
+
+The glue (hand-assembled ABC in `src/glue*.rs`) provides the imports:
+
+- **default**: WASI preview1 basics (stdout/stderr to `trace()`, clock,
+  random, args/env empty), the Binaryen scratch helpers, and the `_start` or
+  `_initialize` entry point.
+- **tinybrowser** (picked automatically when the module exports
+  `tbf_tab_new`): a browser UI with an address bar, back/forward/reload, a
+  page bitmap with scrolling, link clicks, and networking through `URLLoader`.
+- **`--host unkernel`**: a fiber scheduler for an Asyncify'd Linux kernel,
+  WASI for its console, command line and initrd, device stubs, and a
+  terminal. Options: `--initrd FILE --cmdline STR --ram-mib N
+  --reserve-pages N`. See funkernel.
+
+## Options
+
+| Flag | Effect |
+|---|---|
+| `--no-compress` | write an uncompressed (FWS) SWF |
+| `--loose-f32` | treat f32 as f64 (faster, not bit-exact) |
+| `--no-fuse` | don't fuse compares into branches |
+
+## Performance notes
+
+Ruffle interprets AVM2. Function calls are the most expensive thing, so code
+built for speed (`opt-level=3`, inlining) runs better than code built for
+size. Emulated i64 math costs a call per operation; on the AVM2 side keep hot
+code 32-bit where you can. Long-running calls need Ruffle's script limit
+raised: `ruffle -m 100000 file.swf` on desktop, `maxExecutionDuration` on
+the web. A host that yields back to Flash between frames (as the unkernel host does
+through Asyncify) keeps the player responsive.
+
+## License
+
+MIT
