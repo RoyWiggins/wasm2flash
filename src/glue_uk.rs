@@ -349,6 +349,48 @@ pub fn import_shim(g: &mut G, mname: &str, module: &str, name: &str, params: u32
             g.ax0(a, "asyncify_stop_rewind");
             g.ret_i(a, 0);
         }),
+        ("wasi_snapshot_preview1", "clock_time_get") => g.method(mname, params, |g, a| {
+            // (id 1, precision lo/hi 2-3, out 4). Also a yield point: the
+            // kernel reads the clock often, even before its scheduler runs,
+            // so when this frame's time is up the task unwinds here.
+            let rew = a.new_label();
+            let write = a.new_label();
+            g.if_rewinding(a, rew);
+            let gt = g.abc.pool.qname("flash.utils", "getTimer");
+            a.find_prop_strict(gt);
+            a.call_prop(gt, 0);
+            g.slot(a, S_SLICE);
+            a.op(op::SUBTRACT);
+            g.i(a, SLICE_MS);
+            a.branch(op::IFLT, write);
+            g.unwind_idle(a);
+            g.ret_i(a, 0);
+            a.place(rew, false);
+            g.ax0(a, "asyncify_stop_rewind");
+            a.place(write, false);
+            // nanoseconds = Date.now() * 1e6, split into two words
+            g.lex(a, "", "Date");
+            a.construct(0);
+            g.callp(a, "getTime", 0);
+            g.d(a, 1_000_000.0);
+            a.op(op::MULTIPLY);
+            a.set_local(5);
+            a.get_local(5);
+            g.d(a, 4294967296.0);
+            a.op(op::MODULO);
+            a.get_local(4);
+            a.op(op::SI32);
+            g.math_begin(a);
+            a.get_local(5);
+            g.d(a, 4294967296.0);
+            a.op(op::DIVIDE);
+            g.callp(a, "floor", 1);
+            a.get_local(4);
+            g.i(a, 4);
+            a.op(op::ADD_I);
+            a.op(op::SI32);
+            g.ret_i(a, 0);
+        }),
         ("wasi_snapshot_preview1", "args_sizes_get") => g.method(mname, params, |g, a| {
             g.i(a, 2);
             a.get_local(1);
