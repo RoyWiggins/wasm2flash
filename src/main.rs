@@ -19,7 +19,7 @@ h1{font-size:28px;margin:0 0 8px} p{line-height:1.5} .k{background:#eee;padding:
 </style></head><body>
 <h1>tinybrowser for Flash</h1>
 <p>The tinybrowser engine (HTML parser, Stylo CSS, Taffy layout, tiny-skia paint), compiled from Rust to WebAssembly and then to AVM2 bytecode, running inside Ruffle.</p>
-<div class="box"><p>Type a URL in the bar above and press <span class="k">Enter</span>. JavaScript is off. It is very slow: a page can take minutes.</p></div>
+<div class="box"><p>Type a URL in the bar above and press <span class="k">Enter</span>. JavaScript is off. Each page takes a few seconds to load and paint.</p></div>
 </body></html>"#;
 
 fn main() {
