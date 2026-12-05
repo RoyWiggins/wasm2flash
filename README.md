@@ -62,10 +62,16 @@ ruffle hello.swf      # stdout shows up as trace() output
   wasm). Unsigned ops go through `convert_u`. f32 rounds through memory
   unless you pass `--loose-f32`.
 - `rotl`, `clz`, `ctz`, `popcnt`, `memory.copy`, `memory.fill`, saturating
-  truncation and similar are small helper methods.
+  truncation and similar are small helper methods. `memory.copy` and long
+  `memory.fill`s use native `ByteArray.writeBytes`.
 
 Ruffle-specific details the compiler handles:
 
+- Methods over 16 KiB get a do-nothing exception handler. Ruffle runs a
+  dead-store elimination pass on each method when it is first called. That
+  pass is a fixpoint analysis that takes minutes on huge methods, and it
+  skips methods with exception handlers. For unkernel, this cut the time to
+  a shell from 3 min 15 s to 30 s.
 - `lookupswitch` needs a statically-typed int index, so a `convert_i` goes
   before it.
 - Explicit slot ids on class (static) traits are rejected, so all state lives

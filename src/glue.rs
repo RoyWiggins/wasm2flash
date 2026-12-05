@@ -18,6 +18,9 @@ pub const SLOT_TEXT: u32 = 11;
 pub const SLOT_BITMAP: u32 = 13;
 pub const SLOT_SPRITE: u32 = 14;
 pub const SLOT_SCROLL: u32 = 15;
+/// memory.fill template (a 64 KiB ByteArray) and the byte it holds.
+pub const SLOT_FILLBUF: u32 = 230;
+pub const SLOT_FILLVAL: u32 = 231;
 
 pub const STAGE_W: i32 = 800;
 pub const STAGE_H: i32 = 600;
@@ -460,7 +463,19 @@ pub fn numeric_helpers(g: &mut G) {
         g.callv(a, "writeBytes", 3);
         a.op(op::RETURNVOID);
     });
+    // memory.fill: short fills byte by byte, long ones with native
+    // ByteArray.writeBytes from a 64 KiB template (the kernel zeroes
+    // megabytes at boot; a byte loop took over a minute).
     g.method("h_memfill", 3, |g, a| {
+        // (dst 1, val 2, n 3); r4 buf, r5 k, r6 i
+        a.get_local(2);
+        g.i(a, 255);
+        a.op(op::BITAND);
+        a.set_local(2);
+        let big = a.new_label();
+        a.get_local(3);
+        g.i(a, 256);
+        a.branch(op::IFGE, big);
         let lp = a.new_label();
         let done = a.new_label();
         a.place(lp, true);
@@ -478,6 +493,80 @@ pub fn numeric_helpers(g: &mut G) {
         a.set_local(3);
         a.branch(op::JUMP, lp);
         a.place(done, false);
+        a.op(op::RETURNVOID);
+        a.place(big, false);
+        // template for this byte value
+        let have = a.new_label();
+        let make = a.new_label();
+        g.slot(a, SLOT_FILLBUF);
+        a.set_local(4);
+        a.get_local(4);
+        a.branch(op::IFFALSE, make);
+        g.slot(a, SLOT_FILLVAL);
+        a.get_local(2);
+        a.branch(op::IFEQ, have);
+        a.place(make, false);
+        g.new0(a, "flash.utils", "ByteArray");
+        a.set_local(4);
+        a.get_local(4);
+        g.i(a, 65536);
+        g.set(a, "length");
+        let filled = a.new_label();
+        a.get_local(2);
+        a.branch(op::IFFALSE, filled);
+        g.i(a, 0);
+        a.set_local(6);
+        let flp = a.new_label();
+        a.place(flp, true);
+        a.get_local(4);
+        a.get_local(2);
+        g.callv(a, "writeByte", 1);
+        a.get_local(6);
+        a.op(op::INCREMENT_I);
+        a.set_local(6);
+        a.get_local(6);
+        g.i(a, 65536);
+        a.branch(op::IFLT, flp);
+        a.place(filled, false);
+        a.get_local(4);
+        g.set_slot(a, SLOT_FILLBUF);
+        a.get_local(2);
+        g.set_slot(a, SLOT_FILLVAL);
+        a.place(have, false);
+        // copy in 64 KiB chunks
+        let clp = a.new_label();
+        let cdone = a.new_label();
+        a.place(clp, true);
+        a.get_local(3);
+        g.i(a, 0);
+        a.branch(op::IFLE, cdone);
+        a.get_local(3);
+        a.set_local(5);
+        let small = a.new_label();
+        a.get_local(5);
+        g.i(a, 65536);
+        a.branch(op::IFLE, small);
+        g.i(a, 65536);
+        a.set_local(5);
+        a.place(small, false);
+        g.mem(a);
+        a.get_local(1);
+        g.set(a, "position");
+        g.mem(a);
+        a.get_local(4);
+        g.i(a, 0);
+        a.get_local(5);
+        g.callv(a, "writeBytes", 3);
+        a.get_local(1);
+        a.get_local(5);
+        a.op(op::ADD_I);
+        a.set_local(1);
+        a.get_local(3);
+        a.get_local(5);
+        a.op(op::SUBTRACT_I);
+        a.set_local(3);
+        a.branch(op::JUMP, clp);
+        a.place(cdone, false);
         a.op(op::RETURNVOID);
     });
 }

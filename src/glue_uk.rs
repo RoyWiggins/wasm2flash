@@ -827,6 +827,21 @@ pub fn host(g: &mut G, cfg: &UkConfig) {
         let out = a.new_label();
         g.slot(a, S_HALT);
         a.branch(op::IFTRUE, out);
+        // Let a couple of frames draw the terminal before the kernel starts.
+        let go = a.new_label();
+        g.slot(a, S_SWITCHES);
+        g.i(a, 0);
+        a.branch(op::IFGT, go);
+        g.slot(a, S_SWITCHES);
+        g.i(a, 1);
+        a.op(op::SUBTRACT);
+        g.set_slot(a, S_SWITCHES);
+        g.slot(a, S_SWITCHES);
+        g.i(a, -3);
+        a.branch(op::IFGT, out);
+        g.i(a, 1);
+        g.set_slot(a, S_SWITCHES);
+        a.place(go, false);
         a.find_prop_strict(gt);
         a.call_prop(gt, 0);
         g.set_slot(a, S_SLICE);
@@ -1132,7 +1147,7 @@ pub fn host(g: &mut G, cfg: &UkConfig) {
         a.get_local(4);
         g.set(a, "defaultTextFormat");
         a.get_local(3);
-        g.s(a, "unkernel: Linux in Flash. Booting (this takes a while; the player may freeze between frames)...\n\n");
+        g.s(a, "unkernel: Linux in Flash. Booting (about half a minute to a shell)...\n\n");
         g.set(a, "text");
         a.get_local(1);
         a.get_local(3);

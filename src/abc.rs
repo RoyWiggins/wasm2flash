@@ -200,7 +200,15 @@ pub struct Body {
     pub max_stack: u32,
     pub locals: u32,
     pub code: Vec<u8>,
+    /// (from, to, target) catch-anything handlers.
+    pub exceptions: Vec<(u32, u32, u32)>,
 }
+
+/// Methods with more code than this get a do-nothing exception handler.
+/// Ruffle's dead-store elimination pass (run once per method, on its first
+/// call) is a fixpoint analysis that takes minutes on huge methods, and it
+/// skips any method that has an exception handler.
+pub const DSE_SKIP_BYTES: usize = 16 * 1024;
 
 pub struct Class {
     pub name: u32,
@@ -229,8 +237,20 @@ impl Abc {
         (self.methods.len() - 1) as u32
     }
     pub fn body(&mut self, method: u32, asm: Asm) {
-        let (code, max_stack, locals) = asm.finish();
-        self.bodies.push(Body { method, max_stack, locals: locals.max(self.methods[method as usize].params + 1), code });
+        let (mut code, max_stack, locals) = asm.finish();
+        let mut exceptions = vec![];
+        if code.len() > DSE_SKIP_BYTES {
+            // nop covered by a handler that rethrows. Branch offsets are
+            // relative, so prepending one byte moves nothing.
+            let mut c = Vec::with_capacity(code.len() + 2);
+            c.push(0x02);
+            c.extend_from_slice(&code);
+            let target = c.len() as u32;
+            c.push(op::THROW);
+            code = c;
+            exceptions.push((0, 1, target));
+        }
+        self.bodies.push(Body { method, max_stack: max_stack.max(1), locals: locals.max(self.methods[method as usize].params + 1), code, exceptions });
     }
 
     pub fn write(&self) -> Vec<u8> {
@@ -274,7 +294,14 @@ impl Abc {
             u30(&mut out, 2);
             u30(&mut out, b.code.len() as u32);
             out.extend_from_slice(&b.code);
-            u30(&mut out, 0); // exceptions
+            u30(&mut out, b.exceptions.len() as u32);
+            for &(from, to, target) in &b.exceptions {
+                u30(&mut out, from);
+                u30(&mut out, to);
+                u30(&mut out, target);
+                u30(&mut out, 0); // any type
+                u30(&mut out, 0); // no variable name
+            }
             u30(&mut out, 0); // traits
         }
         out

@@ -69,6 +69,8 @@ fn main() {
         (SLOT_BITMAP, "s_bitmap"),
         (SLOT_SPRITE, "s_sprite"),
         (SLOT_SCROLL, "s_scroll"),
+        (SLOT_FILLBUF, "s_fillbuf"),
+        (SLOT_FILLVAL, "s_fillval"),
     ];
     for (id, name) in slot_names {
         let n = abc.pool.pub_name(name);
