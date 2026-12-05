@@ -345,6 +345,7 @@ pub mod op {
     pub const DUP: u8 = 0x2A;
     pub const SWAP: u8 = 0x2B;
     pub const PUSHSCOPE: u8 = 0x30;
+    pub const POPSCOPE: u8 = 0x1D;
     pub const LI8: u8 = 0x35;
     pub const LI16: u8 = 0x36;
     pub const LI32: u8 = 0x37;
@@ -402,7 +403,7 @@ fn simple_delta(o: u8) -> i32 {
     match o {
         PUSHNULL | PUSHUNDEFINED | PUSHTRUE | PUSHFALSE | PUSHNAN | DUP | GETGLOBALSCOPE => 1,
         POP | PUSHSCOPE | THROW | RETURNVALUE => -1,
-        SWAP | LABEL | RETURNVOID => 0,
+        SWAP | LABEL | RETURNVOID | POPSCOPE => 0,
         LI8 | LI16 | LI32 | LF32 | LF64 | SXI1 | SXI8 | SXI16 => 0,
         SI8 | SI16 | SI32 | SF32 | SF64 => -2,
         CONVERT_S | CONVERT_I | CONVERT_U | CONVERT_D | CONVERT_B | COERCE_A | NEGATE | NEGATE_I

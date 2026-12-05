@@ -1,8 +1,8 @@
 # wasm2flash
 
 A compiler from WebAssembly to Flash: it turns a wasm module into a SWF whose
-code is AVM2 bytecode, so it runs in [Ruffle](https://ruffle.rs) (or an
-old Flash Player).
+code is AVM2 bytecode. The SWFs run in [Ruffle](https://ruffle.rs) and in
+Adobe Flash Player 32 (tested with the standalone debug projector).
 
 It has been used to run two large Rust/C programs in Ruffle:
 
@@ -65,7 +65,11 @@ ruffle hello.swf      # stdout shows up as trace() output
   truncation and similar are small helper methods. `memory.copy` and long
   `memory.fill`s use native `ByteArray.writeBytes`.
 
-Ruffle-specific details the compiler handles:
+Verifier details the compiler handles:
+
+- Adobe's verifier requires the base class object to be the innermost scope
+  at `newclass`, so the script initializer pushes it first (as ASC does).
+- Instance slot ids are kept dense: unused ids get placeholder slots.
 
 - Methods over 16 KiB get a do-nothing exception handler. Ruffle runs a
   dead-store elimination pass on each method when it is first called. That
@@ -77,6 +81,26 @@ Ruffle-specific details the compiler handles:
 - Explicit slot ids on class (static) traits are rejected, so all state lives
   on an instance.
 - Each class needs its own `cinit` method.
+
+## Adobe Flash Player
+
+Both demo programs run in Flash Player 32, and faster than in Ruffle, because
+Flash JIT-compiles AVM2:
+
+| | Flash Player 32 | Ruffle |
+|---|---|---|
+| unkernel: shell prompt | 8 s | 30 s |
+| tinybrowser: first page painted | 3 s | 2.5 s |
+| tinybrowser: one paint | 0.1–0.4 s | 0.2–1 s |
+
+Notes:
+
+- The last builds (32.0.0.465) stop playing content after 12 January 2021.
+  Run them with a 2020 clock (for example `faketime '2020-12-01'`).
+- A local SWF can only read data from servers that serve a `crossdomain.xml`.
+  To lift that for your own SWFs, add their folder to a file in
+  `~/.macromedia/Flash_Player/#Security/FlashPlayerTrust/` (on Windows:
+  `%APPDATA%\Macromedia\Flash Player\#Security\FlashPlayerTrust\`).
 
 ## Host modes
 

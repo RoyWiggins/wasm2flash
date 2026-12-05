@@ -87,6 +87,25 @@ fn main() {
         ctraits.push(Trait { name: n, kind: TraitKind::Slot { slot_id: SLOT_GLOBAL0 + i as u32 } });
     }
 
+    // Adobe's verifier rejects slot ids above the number of slots, so fill
+    // every unused id below the highest one with a placeholder slot.
+    {
+        let used: std::collections::HashSet<u32> = ctraits
+            .iter()
+            .filter_map(|t| match t.kind {
+                TraitKind::Slot { slot_id } => Some(slot_id),
+                _ => None,
+            })
+            .collect();
+        let max = used.iter().copied().max().unwrap_or(0).max(glue_uk::S_SWITCHES).max(SLOT_FILLVAL);
+        for id in 1..=max {
+            if !used.contains(&id) {
+                let n = abc.pool.pub_name(&format!("pad{id}"));
+                ctraits.push(Trait { name: n, kind: TraitKind::Slot { slot_id: id } });
+            }
+        }
+    }
+
     // wasm functions.
     let nimp = m.num_imports();
     {
@@ -214,9 +233,14 @@ fn main() {
     a.get_local(0);
     a.op(op::PUSHSCOPE);
     for k in 0..5 {
+        // Adobe's verifier requires the base class object to be the
+        // innermost scope at newclass (as ASC emits it).
         a.get_local(0);
         a.get_lex(supers[k]);
+        a.op(op::DUP);
+        a.op(op::PUSHSCOPE);
         a.new_class(k as u32);
+        a.op(op::POPSCOPE);
         let n = abc.pool.pub_name(names[k]);
         a.init_prop(n);
     }
