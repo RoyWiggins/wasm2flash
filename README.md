@@ -95,8 +95,6 @@ Flash JIT-compiles AVM2:
 
 Notes:
 
-- The last builds (32.0.0.465) stop playing content after 12 January 2021.
-  Run them with a 2020 clock (for example `faketime '2020-12-01'`).
 - A local SWF can only read data from servers that serve a `crossdomain.xml`.
   To lift that for your own SWFs, add their folder to a file in
   `~/.macromedia/Flash_Player/#Security/FlashPlayerTrust/` (on Windows:
