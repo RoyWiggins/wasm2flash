@@ -1,6 +1,7 @@
 mod abc;
 mod compile;
 mod glue;
+mod glue_term;
 mod glue_uk;
 mod module;
 mod swf;
@@ -30,6 +31,7 @@ fn main() {
     let loose_f32 = args.iter().any(|a| a == "--loose-f32");
     let flag = |name: &str| args.iter().position(|a| a == name).map(|i| args[i + 1].clone());
     let unkernel = flag("--host").as_deref() == Some("unkernel");
+    let term = flag("--host").as_deref() == Some("term");
     let initrd = flag("--initrd").map(|p| std::fs::read(p).expect("read initrd")).unwrap_or_default();
     let uk = glue_uk::UkConfig {
         reserve_pages: flag("--reserve-pages").map(|v| v.parse().unwrap()).unwrap_or(128),
@@ -76,6 +78,12 @@ fn main() {
         let n = abc.pool.pub_name(name);
         ctraits.push(Trait { name: n, kind: TraitKind::Slot { slot_id: id } });
     }
+    if term {
+        for &(id, name) in glue_term::TERM_SLOTS {
+            let n = abc.pool.pub_name(name);
+            ctraits.push(Trait { name: n, kind: TraitKind::Slot { slot_id: id } });
+        }
+    }
     if unkernel {
         for &(id, name) in glue_uk::UK_SLOTS {
             let n = abc.pool.pub_name(name);
@@ -97,7 +105,7 @@ fn main() {
                 _ => None,
             })
             .collect();
-        let max = used.iter().copied().max().unwrap_or(0).max(glue_uk::S_SWITCHES).max(SLOT_FILLVAL);
+        let max = used.iter().copied().max().unwrap_or(0).max(glue_uk::S_SWITCHES).max(SLOT_FILLVAL).max(if term { glue_term::T_MAX } else { 0 });
         for id in 1..=max {
             if !used.contains(&id) {
                 let n = abc.pool.pub_name(&format!("pad{id}"));
@@ -139,10 +147,16 @@ fn main() {
             if unkernel && glue_uk::import_shim(&mut g, &fname(i as u32), &imp.module, &imp.name, np, hr, &uk) {
                 continue;
             }
+            if term && glue_term::import_shim(&mut g, &fname(i as u32), &imp.module, &imp.name, np) {
+                continue;
+            }
             import_shim(&mut g, i as u32, &imp.module, &imp.name, np, hr);
         }
         if unkernel {
             glue_uk::host(&mut g, &uk);
+        }
+        if term {
+            glue_term::host(&mut g);
         }
         if browser {
             fetch_handlers(&mut g);
@@ -151,7 +165,7 @@ fn main() {
         if browser {
             engine_start(&mut g);
         }
-        boot(&mut g, &m, browser, if unkernel { Some(uk.total_pages) } else { None });
+        boot(&mut g, &m, browser, if unkernel { Some(uk.total_pages) } else { None }, term);
     }
 
     // Data blobs.
@@ -315,7 +329,7 @@ fn engine_start(g: &mut G) {
     });
 }
 
-fn boot(g: &mut G, m: &Module, browser: bool, uk_pages: Option<i32>) {
+fn boot(g: &mut G, m: &Module, browser: bool, uk_pages: Option<i32>, term: bool) {
     let pages = uk_pages.unwrap_or(m.memory_pages.max(1) as i32);
     let data: Vec<(u32, usize)> = m.data.iter().map(|(o, b)| (*o, b.len())).collect();
     let elems: Vec<(u32, usize)> = m.elems.iter().map(|(o, v)| (*o, v.len())).collect();
@@ -419,6 +433,12 @@ fn boot(g: &mut G, m: &Module, browser: bool, uk_pages: Option<i32>) {
         if uk_pages.is_some() {
             g.recv(a);
             g.callv(a, "uk_setup", 0);
+            a.op(op::RETURNVOID);
+            return;
+        }
+        if term {
+            g.recv(a);
+            g.callv(a, "t_setup", 0);
             a.op(op::RETURNVOID);
             return;
         }

@@ -114,6 +114,13 @@ The glue (hand-assembled ABC in `src/glue*.rs`) provides the imports:
   WASI for its console, command line and initrd, device stubs, and a
   terminal. Options: `--initrd FILE --cmdline STR --ram-mib N
   --reserve-pages N`. See funkernel.
+- **`--host term`**: a terminal and a fiber scheduler for interactive
+  programs that implement their own system calls. The module imports a few
+  `flash.fb_*` functions (terminal output, keys, clock, Ctrl-C, and four
+  Asyncify'd ones: wait, yield, spawn a fiber, end a fiber) and exports its
+  Asyncify buffers. The contract is documented in `src/glue_term.rs`; its
+  first user is flashbox (funkernel's `userland/`), a shell plus uutils with
+  an in-memory file system.
 
 ## Options
 
