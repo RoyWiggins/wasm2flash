@@ -204,10 +204,16 @@ fn main() {
         &mut abc,
         "Main",
         Some(&|abc: &mut Abc, a: &mut Asm| {
+            // this.w = new W(); this.w.boot(this) (w: for a movie that loads this one)
             let w = abc.pool.pub_name("W");
+            let wslot = abc.pool.pub_name("w");
             let boot = abc.pool.pub_name("boot");
             a.get_lex(w);
             a.construct(0);
+            a.op(op::DUP);
+            a.get_local(0);
+            a.op(op::SWAP);
+            a.set_prop(wslot);
             a.get_local(0);
             a.call_prop_void(boot, 1);
         }),

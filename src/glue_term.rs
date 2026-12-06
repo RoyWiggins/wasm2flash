@@ -20,6 +20,22 @@
 //!   pops a key byte (-1 if none); `fb_interrupted()` reports Ctrl-C;
 //!   `fb_now()` is milliseconds since the epoch.
 //!
+//! - `fb_sys(req, len) -> n`: a host system call. `req` is UTF-8 JSON
+//!   `{"op": NAME, "args": [...]}`; the reply (`{"r": result, "e": error}`,
+//!   n bytes, read with `fb_sys_read(dst)`) comes from the embedding movie's
+//!   `bridge.sys(op, args)`, or, when this is the root movie and the player
+//!   offers them (Flash OS's Ruffle, `--fos-syscalls`), from
+//!   `ExternalInterface.call("fos." + op, token, ...args)`. -1: no host.
+//! - `fb_term_info() -> cols | rows << 12 | ansi << 24`.
+//!
+//! Embedding: loaded as a child movie (no stage at boot), the SWF draws
+//! nothing and listens to nothing. The loaded movie's `w` is the instance to
+//! talk to: the parent calls `w.t_embed(bridge)` (bridge:
+//! `write(text)`, `sys(op, args)`, `size() -> cols | rows << 12`), then
+//! `t_input(text)` for keys (`\x03` is Ctrl-C), `t_frame(null)` regularly,
+//! and reads `t_halt`. Output goes to `bridge.write` unchanged (an ANSI
+//! terminal is assumed).
+//!
 //! funkernel/userland/host.mjs is the same host in JavaScript.
 
 use crate::abc::{op, Asm, Label};
@@ -39,7 +55,12 @@ pub const T_WAITING: u32 = 250;
 pub const T_ANSI: u32 = 251;
 pub const T_BUFSIZE: u32 = 252;
 pub const T_CTRL: u32 = 253;
-pub const T_MAX: u32 = 253;
+pub const T_EMBED: u32 = 254;
+pub const T_BRIDGE: u32 = 255;
+pub const T_TOKEN: u32 = 256;
+pub const T_RESP: u32 = 257;
+pub const T_INFRAME: u32 = 258;
+pub const T_MAX: u32 = 258;
 
 pub const TERM_SLOTS: &[(u32, &str)] = &[
     (T_FIBERS, "t_fibers"),
@@ -56,7 +77,16 @@ pub const TERM_SLOTS: &[(u32, &str)] = &[
     (T_ANSI, "t_ansi"),
     (T_BUFSIZE, "t_bufsize"),
     (T_CTRL, "t_ctrl"),
+    (T_EMBED, "t_embedded"),
+    (T_BRIDGE, "t_bridge"),
+    (T_TOKEN, "t_token"),
+    (T_RESP, "t_resp"),
+    (T_INFRAME, "t_inframe"),
 ];
+
+/// The standalone terminal's size in cells (13px _typewriter on 800x600).
+const DUMB_COLS: i32 = 96;
+const DUMB_ROWS: i32 = 38;
 
 /// Milliseconds of program time per frame before yielding to Flash. Kept
 /// below the frame time so the player has idle time left for input events.
@@ -262,6 +292,111 @@ pub fn import_shim(g: &mut G, mname: &str, module: &str, name: &str, params: u32
             a.op(op::CONVERT_I);
             a.op(op::RETURNVALUE);
         }),
+        "fb_term_info" => g.method(mname, params, |g, a| {
+            let dumb = a.new_label();
+            g.slot(a, T_EMBED);
+            a.branch(op::IFFALSE, dumb);
+            g.slot(a, T_BRIDGE);
+            g.callp(a, "size", 0);
+            a.op(op::CONVERT_I);
+            g.i(a, 1 << 24);
+            a.op(op::BITOR);
+            a.op(op::RETURNVALUE);
+            a.place(dumb, false);
+            g.ret_i(a, DUMB_COLS | DUMB_ROWS << 12);
+        }),
+        "fb_sys" => g.method(mname, params, |g, a| {
+            // (req 1, len 2); r3 request, r4 result, r5 error, r6 json
+            let have = a.new_label();
+            let viaei = a.new_label();
+            let got = a.new_label();
+            let done = a.new_label();
+            g.slot(a, T_EMBED);
+            a.branch(op::IFTRUE, have);
+            g.slot(a, T_TOKEN);
+            a.branch(op::IFTRUE, have);
+            g.ret_i(a, -1);
+            a.place(have, false);
+            g.lex(a, "", "JSON");
+            g.read_str(a, 1, 2);
+            g.callp(a, "parse", 1);
+            a.set_local(3);
+            a.op(op::PUSHNULL);
+            a.set_local(5);
+            g.slot(a, T_EMBED);
+            a.branch(op::IFFALSE, viaei);
+            // bridge.sys(op, args)
+            g.slot(a, T_BRIDGE);
+            a.get_local(3);
+            g.get(a, "op");
+            a.get_local(3);
+            g.get(a, "args");
+            g.callp(a, "sys", 2);
+            a.set_local(4);
+            a.get_local(4);
+            a.op(op::PUSHNULL);
+            a.branch(op::IFNE, done);
+            g.slot(a, T_BRIDGE);
+            g.s(a, "error");
+            a.new_array(0);
+            g.callp(a, "sys", 2);
+            a.set_local(5);
+            a.branch(op::JUMP, done);
+            // ExternalInterface.call.apply(null, ["fos." + op, token].concat(args))
+            a.place(viaei, false);
+            g.lex(a, "flash.external", "ExternalInterface");
+            g.get(a, "call");
+            a.op(op::PUSHNULL);
+            g.s(a, "fos.");
+            a.get_local(3);
+            g.get(a, "op");
+            a.op(op::ADD);
+            g.slot(a, T_TOKEN);
+            a.new_array(2);
+            a.get_local(3);
+            g.get(a, "args");
+            g.callp(a, "concat", 1);
+            g.callp(a, "apply", 2);
+            a.set_local(4);
+            a.get_local(4);
+            a.op(op::PUSHNULL);
+            a.branch(op::IFNE, got);
+            g.lex(a, "flash.external", "ExternalInterface");
+            g.s(a, "fos.error");
+            g.slot(a, T_TOKEN);
+            g.callp(a, "call", 2);
+            a.set_local(5);
+            a.place(got, false);
+            a.place(done, false);
+            // reply
+            g.lex(a, "", "JSON");
+            g.s(a, "r");
+            a.get_local(4);
+            g.s(a, "e");
+            a.get_local(5);
+            a.new_object(2);
+            g.callp(a, "stringify", 1);
+            a.set_local(6);
+            g.new0(a, "flash.utils", "ByteArray");
+            g.set_slot(a, T_RESP);
+            g.slot(a, T_RESP);
+            a.get_local(6);
+            g.callv(a, "writeUTFBytes", 1);
+            g.slot(a, T_RESP);
+            g.get(a, "length");
+            a.op(op::CONVERT_I);
+            a.op(op::RETURNVALUE);
+        }),
+        "fb_sys_read" => g.method(mname, params, |g, a| {
+            // (dst 1)
+            g.mem(a);
+            a.get_local(1);
+            g.set(a, "position");
+            g.mem(a);
+            g.slot(a, T_RESP);
+            g.callv(a, "writeBytes", 1);
+            a.op(op::RETURNVOID);
+        }),
         "fb_exit_fiber" => g.method(mname, params, |g, a| {
             g.s(a, "kind");
             g.i(a, K_EXIT);
@@ -440,6 +575,12 @@ pub fn host(g: &mut G) {
         let out = a.new_label();
         let go = a.new_label();
         let wake = a.new_label();
+        let busy = a.new_label();
+        // never re-entered (an embedding parent might call back in from bridge.write)
+        g.slot(a, T_INFRAME);
+        a.branch(op::IFTRUE, busy);
+        a.op(op::PUSHTRUE);
+        g.set_slot(a, T_INFRAME);
         g.slot(a, T_HALT);
         a.branch(op::IFTRUE, out);
         g.t_timer(a);
@@ -488,8 +629,11 @@ pub fn host(g: &mut G) {
         g.i(a, SLICE_MS);
         a.branch(op::IFLT, lp);
         a.place(out, false);
+        a.op(op::PUSHFALSE);
+        g.set_slot(a, T_INFRAME);
         g.recv(a);
         g.callv(a, "t_flush", 0);
+        a.place(busy, false);
         a.op(op::RETURNVOID);
     });
 
@@ -500,6 +644,16 @@ pub fn host(g: &mut G) {
         g.slot(a, T_OUT);
         g.get(a, "length");
         a.branch(op::IFFALSE, none);
+        let own = a.new_label();
+        g.slot(a, T_EMBED);
+        a.branch(op::IFFALSE, own);
+        g.slot(a, T_BRIDGE);
+        g.slot(a, T_OUT);
+        g.callv(a, "write", 1);
+        g.s(a, "");
+        g.set_slot(a, T_OUT);
+        a.op(op::RETURNVOID);
+        a.place(own, false);
         g.slot(a, T_OUT);
         g.slot(a, T_ANSI);
         g.s(a, "");
@@ -741,6 +895,56 @@ pub fn host(g: &mut G) {
         a.op(op::RETURNVOID);
     });
 
+    // Embedding API (see the module docs).
+    g.method("t_embed", 1, |g, a| {
+        a.get_local(1);
+        g.set_slot(a, T_BRIDGE);
+        a.op(op::PUSHTRUE);
+        g.set_slot(a, T_EMBED);
+        a.op(op::RETURNVOID);
+    });
+    g.method("t_input", 1, |g, a| {
+        // r1 text, r2 bytes, r3 i, r4 b
+        g.new0(a, "flash.utils", "ByteArray");
+        a.set_local(2);
+        a.get_local(2);
+        a.get_local(1);
+        g.callv(a, "writeUTFBytes", 1);
+        g.i(a, 0);
+        a.set_local(3);
+        let lp = a.new_label();
+        let done = a.new_label();
+        a.place(lp, true);
+        a.get_local(3);
+        a.get_local(2);
+        g.get(a, "length");
+        a.branch(op::IFGE, done);
+        a.get_local(2);
+        a.get_local(3);
+        a.get_prop_late(late);
+        a.op(op::CONVERT_I);
+        a.set_local(4);
+        let key = a.new_label();
+        let next = a.new_label();
+        a.get_local(4);
+        g.i(a, 3);
+        a.branch(op::IFNE, key);
+        a.op(op::PUSHTRUE);
+        g.set_slot(a, T_INTR);
+        a.branch(op::JUMP, next);
+        a.place(key, false);
+        g.slot(a, T_KEYS);
+        a.get_local(4);
+        g.callv(a, "push", 1);
+        a.place(next, false);
+        a.get_local(3);
+        a.op(op::INCREMENT_I);
+        a.set_local(3);
+        a.branch(op::JUMP, lp);
+        a.place(done, false);
+        a.op(op::RETURNVOID);
+    });
+
     g.method("t_keyup", 1, |g, a| {
         let no = a.new_label();
         a.get_local(1);
@@ -757,11 +961,40 @@ pub fn host(g: &mut G) {
     // Terminal, fibers and listeners; called from boot.
     g.method("t_setup", 0, |g, a| {
         // r1 main, r2 stage, r3 tf, r4 fmt, r5 base, r6 count, r7 k
+        let ui = a.new_label();
+        let noui = a.new_label();
+        a.op(op::PUSHFALSE);
+        g.set_slot(a, T_EMBED);
+        a.op(op::PUSHNULL);
+        g.set_slot(a, T_TOKEN);
         g.slot(a, SLOT_MAIN);
         a.set_local(1);
         a.get_local(1);
         g.get(a, "stage");
         a.set_local(2);
+        // no stage: loaded by another movie, which drives us (t_embed)
+        a.get_local(2);
+        a.branch(op::IFTRUE, ui);
+        a.branch(op::JUMP, noui);
+        a.place(ui, false);
+        // the root movie: Flash OS's system calls, if this player has them
+        let nofos = a.new_label();
+        g.lex(a, "flash.external", "ExternalInterface");
+        g.get(a, "available");
+        a.branch(op::IFFALSE, nofos);
+        g.lex(a, "flash.external", "ExternalInterface");
+        g.s(a, "fos.hello");
+        g.callp(a, "call", 1);
+        a.set_local(8);
+        a.get_local(8);
+        a.branch(op::IFFALSE, nofos);
+        a.get_local(8);
+        g.get(a, "token");
+        a.branch(op::IFFALSE, nofos);
+        a.get_local(8);
+        g.get(a, "token");
+        g.set_slot(a, T_TOKEN);
+        a.place(nofos, false);
         a.get_local(2);
         g.s(a, "noScale");
         g.set(a, "scaleMode");
@@ -806,6 +1039,7 @@ pub fn host(g: &mut G) {
         g.callv(a, "addChild", 1);
         a.get_local(3);
         g.set_slot(a, T_TERM);
+        a.place(noui, false);
         // state
         g.s(a, "");
         g.set_slot(a, T_OUT);
@@ -879,12 +1113,16 @@ pub fn host(g: &mut G) {
         g.set_slot(a, T_FIBERS);
         a.op(op::PUSHFALSE);
         g.set_slot(a, T_CTRL);
+        let embedded = a.new_label();
+        a.get_local(2);
+        a.branch(op::IFFALSE, embedded);
         a.get_local(2);
         g.listen(a, "keyDown", "t_key");
         a.get_local(2);
         g.listen(a, "keyUp", "t_keyup");
         a.get_local(1);
         g.listen(a, "enterFrame", "t_frame");
+        a.place(embedded, false);
         a.op(op::RETURNVOID);
     });
 }
