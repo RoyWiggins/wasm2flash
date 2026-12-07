@@ -38,6 +38,7 @@ fn main() {
         total_pages: flag("--ram-mib").map(|v| v.parse::<i32>().unwrap() * 16).unwrap_or(96 * 16)
             + flag("--reserve-pages").map(|v| v.parse().unwrap()).unwrap_or(128),
         cmdline: flag("--cmdline").unwrap_or_else(|| "console=hvc0 rdinit=/init".into()),
+        irq_addr: flag("--uk-irq-addr").map(|v| v.parse().unwrap()).unwrap_or(-1),
     };
     let m = Module::parse(&input);
     eprintln!(

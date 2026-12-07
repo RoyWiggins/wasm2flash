@@ -31,6 +31,11 @@ pub const S_HALT: u32 = 214;
 pub const S_ANSI: u32 = 215;
 pub const S_SCRATCH: u32 = 216;
 pub const S_SWITCHES: u32 = 217;
+/// A parent movie's driver bridge: an object whose methods named after
+/// `wasm_driver_serial_*` take the import's (lowered) arguments; null = no device.
+pub const S_BRIDGE: u32 = 218;
+/// Address of the kernel's `wasm_host_irqs` word (a parent sets bits there), or -1.
+pub const S_IRQADDR: u32 = 219;
 pub const S_TEMPRET: u32 = crate::glue::SLOT_TEXT + 1;
 
 pub const UK_SLOTS: &[(u32, &str)] = &[
@@ -52,6 +57,8 @@ pub const UK_SLOTS: &[(u32, &str)] = &[
     (S_ANSI, "uk_ansi"),
     (S_SCRATCH, "uk_scratch"),
     (S_SWITCHES, "uk_switches"),
+    (S_BRIDGE, "uk_bridge"),
+    (S_IRQADDR, "uk_irqaddr"),
 ];
 
 /// Bytes of Asyncify data per task.
@@ -63,6 +70,12 @@ pub struct UkConfig {
     pub reserve_pages: i32,
     pub total_pages: i32,
     pub cmdline: String,
+    pub irq_addr: i32,
+}
+
+/// Imports a parent movie can serve through `uk_bridge`.
+fn bridged(name: &str) -> bool {
+    name.starts_with("wasm_driver_serial_")
 }
 
 const ENODEV: i32 = -19;
@@ -247,6 +260,42 @@ pub fn import_shim(g: &mut G, mname: &str, module: &str, name: &str, params: u32
             g.slot(a, S_RES_LO);
             a.op(op::RETURNVALUE);
         }),
+        ("unkernel", n) if bridged(n) => {
+            let (v, i64r) = stub_value(n);
+            let nm = n.to_string();
+            g.method(mname, params, |g, a| {
+                // bridge = this.uk_bridge; if (bridge) return int(bridge[name](args...))
+                let stub = a.new_label();
+                g.slot(a, S_BRIDGE);
+                a.op(op::DUP);
+                a.set_local(params + 1);
+                a.branch(op::IFFALSE, stub);
+                a.get_local(params + 1);
+                for r in 1..=params {
+                    a.get_local(r);
+                }
+                if has_result {
+                    g.callp(a, &nm, params);
+                    a.op(op::CONVERT_I);
+                    if i64r {
+                        g.set_tempret(a, 0);
+                    }
+                    a.op(op::RETURNVALUE);
+                } else {
+                    g.callv(a, &nm, params);
+                    a.op(op::RETURNVOID);
+                }
+                a.place(stub, false);
+                if has_result {
+                    if i64r {
+                        g.set_tempret(a, if v < 0 { -1 } else { 0 });
+                    }
+                    g.ret_i(a, v);
+                } else {
+                    a.op(op::RETURNVOID);
+                }
+            });
+        }
         ("unkernel", n) => {
             let (v, i64r) = stub_value(n);
             g.method(mname, params, |g, a| {
@@ -1109,12 +1158,22 @@ pub fn host(g: &mut G, cfg: &UkConfig) {
         a.get_local(1);
         g.get(a, "stage");
         a.set_local(2);
+        // Loaded by another movie (off the display list): no stage to configure;
+        // the parent drives keys (uk_stdin) and may show the console (main's child)
+        let nostage = a.new_label();
+        a.get_local(2);
+        a.branch(op::IFFALSE, nostage);
         a.get_local(2);
         g.s(a, "noScale");
         g.set(a, "scaleMode");
         a.get_local(2);
         g.s(a, "TL");
         g.set(a, "align");
+        a.place(nostage, false);
+        a.op(op::PUSHNULL);
+        g.set_slot(a, S_BRIDGE);
+        g.i(a, cfg.irq_addr);
+        g.set_slot(a, S_IRQADDR);
         g.new0(a, "flash.text", "TextField");
         a.set_local(3);
         for (p, v) in [("x", 0), ("y", 0), ("width", STAGE_W), ("height", STAGE_H)] {
@@ -1212,8 +1271,12 @@ pub fn host(g: &mut G, cfg: &UkConfig) {
         g.set_slot(a, S_NEXT);
         a.op(op::PUSHFALSE);
         g.set_slot(a, S_REWIND);
+        let nokeys = a.new_label();
+        a.get_local(2);
+        a.branch(op::IFFALSE, nokeys);
         a.get_local(2);
         g.listen(a, "keyDown", "uk_key");
+        a.place(nokeys, false);
         a.get_local(1);
         g.listen(a, "enterFrame", "uk_frame");
         a.op(op::RETURNVOID);
