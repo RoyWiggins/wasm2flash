@@ -31,8 +31,9 @@ pub const S_HALT: u32 = 214;
 pub const S_ANSI: u32 = 215;
 pub const S_SCRATCH: u32 = 216;
 pub const S_SWITCHES: u32 = 217;
-/// A parent movie's driver bridge: an object whose methods named after
-/// `wasm_driver_serial_*` take the import's (lowered) arguments; null = no device.
+/// A parent movie's driver bridge: an object whose methods named after the
+/// `wasm_driver_serial_*`, `_fb_*` and `_input_*` imports take their (lowered)
+/// arguments; null, or no such method = no device.
 pub const S_BRIDGE: u32 = 218;
 /// Address of the kernel's `wasm_host_irqs` word (a parent sets bits there), or -1.
 pub const S_IRQADDR: u32 = 219;
@@ -75,7 +76,7 @@ pub struct UkConfig {
 
 /// Imports a parent movie can serve through `uk_bridge`.
 fn bridged(name: &str) -> bool {
-    name.starts_with("wasm_driver_serial_")
+    name.starts_with("wasm_driver_serial_") || name.starts_with("wasm_driver_fb_") || name.starts_with("wasm_driver_input_")
 }
 
 const ENODEV: i32 = -19;
@@ -269,6 +270,10 @@ pub fn import_shim(g: &mut G, mname: &str, module: &str, name: &str, params: u32
                 g.slot(a, S_BRIDGE);
                 a.op(op::DUP);
                 a.set_local(params + 1);
+                a.branch(op::IFFALSE, stub);
+                // a bridge without this method: no such device
+                a.get_local(params + 1);
+                g.get(a, &nm);
                 a.branch(op::IFFALSE, stub);
                 a.get_local(params + 1);
                 for r in 1..=params {
